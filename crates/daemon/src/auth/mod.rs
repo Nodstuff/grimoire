@@ -474,8 +474,8 @@ impl Authenticated {
     }
 }
 
-/// How often a long-lived stream (`/api/changes/stream`,
-/// `/api/fabric/stream`) re-checks that its credential is still live.
+/// How often a long-lived stream (`/api/changes/stream`) re-checks that
+/// its credential is still live.
 pub const STREAM_RECHECK: std::time::Duration =
     if cfg!(test) { std::time::Duration::from_millis(200) } else { std::time::Duration::from_secs(30) };
 

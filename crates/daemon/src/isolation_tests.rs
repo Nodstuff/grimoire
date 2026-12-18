@@ -254,39 +254,6 @@ const COVERAGE: &[(&str, &str)] = &[
     ("/opds/doc/{id}/file", "the_opds_docs_shelf_serves_only_the_owners_sent_docs"),
     ("/opds/{secret}/docs", "the_opds_docs_shelf_serves_only_the_owners_sent_docs"),
     ("/opds/{secret}/doc/{id}/file", "the_opds_docs_shelf_serves_only_the_owners_sent_docs"),
-    // Agent Fabric (fabric/routes.rs, fabric/grpc.rs; ADR 0007): a fleet is
-    // its owner's alone on the viewer routes and their stream, and a runtime
-    // credential writes only its own owner's fleet over the runtime channel
-    // (gRPC, its own listener: not an axum route, so the scan cannot see it)
-    ("/api/fabric/sessions", "a_fleet_is_its_owners_alone"),
-    ("/api/fabric/runtimes", "a_fleet_is_its_owners_alone"),
-    ("/api/fabric/stream", "a_fleet_is_its_owners_alone"),
-    ("/api/fabric/sessions", "a_runtime_credential_writes_only_its_owners_fleet"),
-    // snooze: a person's own setting on their own session; anyone else's
-    // session does not exist, and no connector, PAT or MCP tool sets it
-    ("/api/fabric/sessions/{runtime_id}/{session_id}/snooze", "a_snooze_is_its_persons_alone"),
-    ("grpc:taisce.runtime.v1.Runtime/Attach", "a_runtime_credential_writes_only_its_owners_fleet"),
-    // Slices 2-5 (ADR 0008): turns, attention, orders, settings, fabrics,
-    // projects, pairing, follow and conversations are their person's alone;
-    // a runtime's fabric tool calls reach only its owner's fleet
-    ("/api/fabric/sessions/{runtime_id}/{session_id}/follow", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/sessions/{runtime_id}/{session_id}/turns", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/turns", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/attention", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/attention/{id}", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/orders", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/orders/{id}", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/settings", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/fabrics", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/projects", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/projects/{name}", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/pairing", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/pairing/{id}", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/conversations", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/conversations/{id}", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/conversations/{id}/continue", "agent_fabric_work_is_its_owners_alone"),
-    ("/api/fabric/conversations/{id}/stop", "agent_fabric_work_is_its_owners_alone"),
-    ("grpc:taisce.runtime.v1.Runtime/Call", "agent_fabric_work_is_its_owners_alone"),
 ];
 
 thread_local! {
@@ -338,9 +305,6 @@ struct Fx {
     s3: std::sync::Arc<crate::s3sign::S3Config>,
     /// the stand-in Open Library the colour-cover routes fetch from
     covers: std::sync::Arc<crate::covers::OpenLibrary>,
-    /// Agent Fabric's hub, and the session alerts it raised (APNs stand-in)
-    hub: crate::fabric::Hub,
-    fleet_alerts: std::sync::Arc<std::sync::Mutex<Vec<crate::fabric::SessionAlert>>>,
 }
 
 /// A's book as the store holds it (and its kosync digest, which only the
@@ -512,7 +476,6 @@ fn fixture() -> Fx {
     let dir = std::env::temp_dir().join(format!("taisce-isolation-{}", Uuid::now_v7()));
     let s3 = std::sync::Arc::new(crate::s3sign::S3Config::for_test());
     let covers = std::sync::Arc::new(crate::covers::OpenLibrary::for_test());
-    let (hub, fleet_alerts) = crate::fabric::tests::recording_hub(&store);
     let library = crate::library::LibraryState {
         store: store.clone(),
         s3: Some(s3.clone()),
@@ -557,7 +520,6 @@ fn fixture() -> Fx {
             library: library.clone(),
         }))
         .merge(crate::sentdocs::router(crate::sentdocs::SentState { store: store.clone(), server_mode: true, local_human: a_human }))
-        .merge(crate::fabric::router(crate::fabric::FabricState { hub: Some(hub.clone()), local_human: a_human }))
         .merge(crate::kosync::router(crate::kosync::KosyncState {
             store: store.clone(),
             server: Some(crate::kosync::ServerSide { cfg: st.cfg.clone(), limiter: st.limiter.clone() }),
@@ -596,8 +558,6 @@ fn fixture() -> Fx {
         b_book,
         s3,
         covers,
-        hub,
-        fleet_alerts,
     }
 }
 
@@ -1369,7 +1329,6 @@ fn every_route_and_tool_is_covered() {
         include_str!("kosync.rs"),
         include_str!("sentdocs.rs"),
         include_str!("reader.rs"),
-        include_str!("fabric/routes.rs"),
     ];
     let re = regex::Regex::new(r#"\.route\(\s*"([^"]+)""#).unwrap();
     let covered: std::collections::HashSet<&str> = COVERAGE.iter().map(|(p, _)| *p).collect();
@@ -1773,7 +1732,6 @@ fn a_web_session_for_b_sees_none_of_as_data() {
     a_viewer_reading_a_shared_todo_creates_nothing();
     unlabel_into_a_hidden_parent_is_a_generic_refusal();
     a_pre_access_tombstone_is_gone_on_every_block_path();
-    a_fleet_is_its_owners_alone();
 }
 
 /// The members panel works from the web UI in SERVER mode (a session is a
@@ -3540,490 +3498,6 @@ async fn web_reader_doc_positions_are_the_callers_alone() {
     assert_eq!(st, StatusCode::FORBIDDEN);
 }
 
-// ---- Agent Fabric (ADR 0007) ----
-
-const A_SESSION: &str = "0196f3a0-0000-7000-8000-00000000000a";
-const B_SESSION: &str = "0196f3a0-0000-7000-8000-00000000000b";
-
-/// A session of A's whose every text field is one of her secrets.
-fn a_secret_session(state: &str) -> taisce_runtime_proto::fake::ScriptSession {
-    let z = |what: &str| format!("zebrasecret {what}");
-    taisce_runtime_proto::fake::ScriptSession {
-        fabric: z("fabric"),
-        project: z("project"),
-        worktree: z("worktree"),
-        branch: z("branch"),
-        account: z("account"),
-        tool: z("tool"),
-        note: z("note"),
-        last_line: z("last line"),
-        since: Some(1_800_000_000),
-        ..taisce_runtime_proto::fake::ScriptSession::new(A_SESSION, "zebrasecret/main", state)
-    }
-}
-
-impl Fx {
-    /// Enrol a runtime for `user` as the box CLI does: `(id, credential)`.
-    fn enrol_runtime(&self, user: Uuid, name: &str) -> (Uuid, String) {
-        let (r, secret) =
-            crate::fabric::enrol_runtime(&mut self.store.lock(Scope::System), Some(&user.to_string()), name, None, now()).unwrap();
-        (r.id, secret.unwrap())
-    }
-
-    /// Poll a GET as `token` until its body satisfies `ready` (the runtime
-    /// channel is applied on another task).
-    async fn until(&self, token: &str, path: &str, ready: impl Fn(&str) -> bool) -> String {
-        for _ in 0..500 {
-            let (status, out) = self.call(token, "GET", path, None).await;
-            assert_eq!(status, StatusCode::OK, "{path}: {out}");
-            if ready(&out) {
-                return out;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        panic!("{path} never got there");
-    }
-}
-
-/// B sees nothing of A's runtimes or sessions: not on the fleet routes, not
-/// on the live stream, not in a notification. A connector is refused and a
-/// PAT never reaches `/api`.
-#[tokio::test]
-async fn a_fleet_is_its_owners_alone() {
-    use crate::fabric::tests::{Sse, serve_channel};
-    use taisce_runtime_proto::fake::{Fake, ScriptAccount, ScriptSession};
-    let fx = fixture();
-    let url = serve_channel(&fx.store, &fx.hub, Default::default()).await;
-    // A's Mac reports a session that needs her, on an account named for a secret
-    let (a_rt, a_cred) = fx.enrol_runtime(fx.a, "zebrasecret-mac");
-    let mut a_fake = Fake::connect(&url, &a_cred, "launch-a", 0).await.unwrap();
-    a_fake.snapshot(&[a_secret_session("needs_you")]).await.unwrap();
-    a_fake.accounts(&[ScriptAccount { name: "zebrasecret account".into(), session_used_pct: Some(90), ..Default::default() }]).await.unwrap();
-    let mine = fx.until(&fx.a_app, "/api/fabric/sessions", |o| o.contains("zebrasecret account") && o.contains(A_SESSION)).await;
-    assert!(mine.contains("zebrasecret last line") && mine.contains(&a_rt.to_string()), "{mine}");
-
-    // B, with no runtime of her own: empty, and nothing of A's
-    let hers = |what: &str, out: &str| {
-        fx.no_leak(what, out);
-        for s in [a_rt.to_string(), A_SESSION.to_string()] {
-            assert!(!out.contains(&s), "{what} names {s}: {out}");
-        }
-    };
-    let (st, out) = fx.b("GET", "/api/fabric/sessions", None).await;
-    assert_eq!(st, StatusCode::OK);
-    hers("fleet", &out);
-    let v: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!((v["runtimes"].as_array().unwrap().len(), v["sessions"].as_array().unwrap().len()), (0, 0), "{out}");
-    let (st, out) = fx.b("GET", "/api/fabric/runtimes", None).await;
-    assert_eq!((st, out.as_str()), (StatusCode::OK, r#"{"runtimes":[]}"#));
-
-    // B's own Mac: she sees hers, A sees only her own
-    let (b_rt, b_cred) = fx.enrol_runtime(fx.b, "air");
-    let mut b_fake = Fake::connect(&url, &b_cred, "launch-b", 0).await.unwrap();
-    let b_session = |state: &str| ScriptSession { since: Some(1_800_000_000), ..ScriptSession::new(B_SESSION, "aoifeown/main", state) };
-    b_fake.snapshot(&[b_session("working")]).await.unwrap();
-    let out = fx.until(&fx.b_app, "/api/fabric/sessions", |o| o.contains(B_SESSION)).await;
-    hers("fleet", &out);
-    let v: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!((v["runtimes"].as_array().unwrap().len(), v["sessions"].as_array().unwrap().len()), (1, 1), "{out}");
-    assert_eq!((v["runtimes"][0]["id"].as_str(), v["runtimes"][0]["online"].as_bool()), (Some(b_rt.to_string().as_str()), Some(true)));
-    let (_, out) = fx.b("GET", "/api/fabric/runtimes", None).await;
-    hers("runtimes", &out);
-    assert!(out.contains("\"air\""), "{out}");
-    let (_, toms) = fx.call(&fx.a_app, "GET", "/api/fabric/sessions", None).await;
-    assert!(!toms.contains("aoifeown") && !toms.contains(&b_rt.to_string()) && !toms.contains("\"air\""), "{toms}");
-
-    // the live stream: B's opens with her fleet; a change in A's never
-    // reaches it; her own next change is the very next event
-    let req = authed(Request::builder().method("GET").uri("/api/fabric/stream").header("host", "localhost:7513"), &fx.b_app, "GET");
-    let mut sse = Sse::open(&fx.app, req.body(Body::empty()).unwrap()).await;
-    let (event, _, fleet) = sse.next().await;
-    assert_eq!(event, "fleet");
-    hers("stream fleet", &fleet.to_string());
-    assert_eq!(fleet["sessions"][0]["id"], B_SESSION);
-    a_fake.state(&a_secret_session("working")).await.unwrap();
-    a_fake.state(&a_secret_session("finished")).await.unwrap();
-    fx.until(&fx.a_app, "/api/fabric/sessions", |o| o.contains("\"finished\"")).await;
-    drop(a_fake);
-    fx.until(&fx.a_app, "/api/fabric/runtimes", |o| o.contains("\"online\":false")).await;
-    b_fake.state(&b_session("finished")).await.unwrap();
-    let (event, _, v) = sse.next().await;
-    hers("stream event", &v.to_string());
-    assert_eq!((event.as_str(), v["id"].as_str(), v["state"].as_str()), ("session", Some(B_SESSION), Some("finished")));
-
-    // each person's alerts are their own
-    let alerts = crate::fabric::tests::alerts_when(&fx.fleet_alerts, 3).await;
-    let of = |user: Uuid| alerts.iter().filter(|a| a.user == user).map(|a| a.address.clone()).collect::<Vec<_>>();
-    assert_eq!(of(fx.a), ["zebrasecret/main", "zebrasecret/main"], "needs_you, then the end of a turn");
-    assert_eq!(of(fx.b), ["aoifeown/main"]);
-    // and what a notification carries is the address, the state and (ADR
-    // 0008 §10: previews, unless the project's notifications are private)
-    // the last line, nothing else of the session; and it goes to A alone
-    let push = crate::fabric::alert_push(&alerts[0]).payload();
-    assert!(push.contains("zebrasecret last line"), "{push}");
-    for field in ["note", "branch", "project", "tool", "account", "fabric", "worktree"] {
-        assert!(!push.contains(&format!("zebrasecret {field}")), "{push}");
-    }
-
-    // a fleet is read by a person: her connector is refused, her PAT is no token on /api
-    for path in ["/api/fabric/sessions", "/api/fabric/runtimes", "/api/fabric/stream"] {
-        let (st, out) = fx.call(&fx.b_conn, "GET", path, None).await;
-        assert_eq!(st, StatusCode::FORBIDDEN, "{path}: {out}");
-        hers(path, &out);
-        assert_eq!(fx.call(&fx.b_pat, "GET", path, None).await.0, StatusCode::UNAUTHORIZED, "{path}");
-    }
-    // no MCP tool reads or changes a fleet
-    for t in crate::mcp::KsMcp::tool_router().list_all() {
-        for word in ["fabric", "fleet", "runtime", "session"] {
-            assert!(!t.name.contains(word), "MCP tool {} looks like an Agent Fabric surface", t.name);
-        }
-    }
-}
-
-/// Snooze: B cannot snooze or wake A's session, and never sees that A
-/// snoozed it; A's snooze silences A's alerts and nobody else's. Only a
-/// person's own app or web session snoozes: a connector is refused, a PAT
-/// is no token on `/api`, and no MCP tool does it.
-#[tokio::test]
-async fn a_snooze_is_its_persons_alone() {
-    use crate::fabric::tests::{Sse, serve_channel};
-    use taisce_runtime_proto::fake::{Fake, ScriptSession};
-    let fx = fixture();
-    let url = serve_channel(&fx.store, &fx.hub, Default::default()).await;
-    let (a_rt, a_cred) = fx.enrol_runtime(fx.a, "zebrasecret-mac");
-    let mut a_fake = Fake::connect(&url, &a_cred, "launch-a", 0).await.unwrap();
-    a_fake.snapshot(&[a_secret_session("working")]).await.unwrap();
-    fx.until(&fx.a_app, "/api/fabric/sessions", |o| o.contains(A_SESSION)).await;
-    // B's own Mac holds a session with the very same id (ids are a runtime's own)
-    let (b_rt, b_cred) = fx.enrol_runtime(fx.b, "air");
-    let mut b_fake = Fake::connect(&url, &b_cred, "launch-b", 0).await.unwrap();
-    let b_session = |state: &str| ScriptSession { since: Some(1_800_000_000), ..ScriptSession::new(A_SESSION, "aoifeown/main", state) };
-    b_fake.snapshot(&[b_session("working")]).await.unwrap();
-    fx.until(&fx.b_app, "/api/fabric/sessions", |o| o.contains("aoifeown/main")).await;
-
-    let a_path = format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/snooze");
-    let b_path = format!("/api/fabric/sessions/{b_rt}/{A_SESSION}/snooze");
-    let until = now() + 3600;
-    let a_quiet = || fx.store.lock(Scope::User(fx.a)).fabric_sessions().unwrap()[0].quiet_until;
-
-    // B at A's session: it does not exist, to snooze or to wake, and nothing changes
-    let (st, out) = fx.b("POST", &a_path, Some(json!({"until": until}))).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{out}");
-    fx.no_leak("snooze", &out);
-    assert_eq!(a_quiet(), None);
-    // A snoozes her own
-    let (st, out) = fx.call(&fx.a_app, "POST", &a_path, Some(json!({"until": until}))).await;
-    assert_eq!(st, StatusCode::OK, "{out}");
-    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["quiet_until"], json!(until));
-    assert_eq!(a_quiet(), Some(until));
-    let (st, out) = fx.b("DELETE", &a_path, None).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{out}");
-    fx.no_leak("unsnooze", &out);
-    assert_eq!(a_quiet(), Some(until), "B woke nothing");
-
-    // B sees no trace of A's snooze: her own session of the same id is not
-    // snoozed, on the routes or on her stream
-    let (_, hers) = fx.b("GET", "/api/fabric/sessions", None).await;
-    fx.no_leak("fleet", &hers);
-    let v: Value = serde_json::from_str(&hers).unwrap();
-    assert_eq!(v["sessions"].as_array().unwrap().len(), 1, "{hers}");
-    assert!(v["sessions"][0]["quiet_until"].is_null() && !hers.contains(&until.to_string()), "{hers}");
-    let req = authed(Request::builder().method("GET").uri("/api/fabric/stream").header("host", "localhost:7513"), &fx.b_app, "GET");
-    let mut sse = Sse::open(&fx.app, req.body(Body::empty()).unwrap()).await;
-    let (event, _, fleet) = sse.next().await;
-    assert_eq!(event, "fleet");
-    assert!(fleet["sessions"][0]["quiet_until"].is_null(), "{fleet}");
-    // A lifts and sets it again (two events on A's stream): B's stream hears
-    // neither; the next thing on it is her own snooze
-    assert_eq!(fx.call(&fx.a_app, "DELETE", &a_path, None).await.0, StatusCode::OK);
-    assert_eq!(fx.call(&fx.a_app, "POST", &a_path, Some(json!({"until": until}))).await.0, StatusCode::OK);
-    let b_until = until + 60;
-    let (st, out) = fx.b("POST", &b_path, Some(json!({"until": b_until}))).await;
-    assert_eq!(st, StatusCode::OK, "{out}");
-    let (event, _, v) = sse.next().await;
-    fx.no_leak("stream event", &v.to_string());
-    assert_eq!((event.as_str(), v["runtime_id"].as_str(), v["quiet_until"].as_i64()), ("session", Some(b_rt.to_string().as_str()), Some(b_until)));
-    assert_eq!(a_quiet(), Some(until), "her snooze is on her own row");
-    assert_eq!(fx.b("DELETE", &b_path, None).await.0, StatusCode::OK);
-
-    // A's snooze silences A's session and nobody else's
-    a_fake.state(&a_secret_session("needs_you")).await.unwrap();
-    fx.until(&fx.a_app, "/api/fabric/sessions", |o| o.contains("\"needs_you\"")).await;
-    b_fake.state(&b_session("needs_you")).await.unwrap();
-    let alerts = crate::fabric::tests::alerts_when(&fx.fleet_alerts, 1).await;
-    assert_eq!(alerts.iter().map(|a| (a.user, a.address.as_str())).collect::<Vec<_>>(), [(fx.b, "aoifeown/main")]);
-
-    // a snooze is set by a person: a connector is refused (even on its own
-    // person's session), a PAT is no token on /api
-    for (method, body) in [("POST", Some(json!({"until": until}))), ("DELETE", None)] {
-        for path in [&a_path, &b_path] {
-            let (st, out) = fx.call(&fx.b_conn, method, path, body.clone()).await;
-            assert_eq!(st, StatusCode::FORBIDDEN, "{method} {path}: {out}");
-            fx.no_leak(path, &out);
-            assert_eq!(fx.call(&fx.b_pat, method, path, body.clone()).await.0, StatusCode::UNAUTHORIZED, "{method} {path}");
-        }
-    }
-    // a connector is refused before its body is read: a bad one is still a 403
-    let (st, out) = fx.call(&fx.b_conn, "POST", &b_path, Some(json!({"until": "soon"}))).await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "{out}");
-    assert_eq!(a_quiet(), Some(until));
-    let b_rows = fx.store.lock(Scope::User(fx.b)).fabric_sessions().unwrap();
-    assert_eq!(b_rows[0].quiet_until, None);
-    // and no MCP tool snoozes
-    for t in crate::mcp::KsMcp::tool_router().list_all() {
-        for word in ["snooze", "quiet", "fabric", "fleet"] {
-            assert!(!t.name.contains(word), "MCP tool {} looks like an Agent Fabric surface", t.name);
-        }
-    }
-}
-
-/// The runtime channel: B's credential reaches B's fleet and nothing else,
-/// whatever ids its messages carry; no other kind of token opens the
-/// channel, and a runtime credential opens nothing but the channel.
-#[tokio::test]
-async fn a_runtime_credential_writes_only_its_owners_fleet() {
-    use crate::fabric::tests::serve_channel;
-    use taisce_runtime_proto::fake::{Fake, ScriptSession};
-    use taisce_runtime_proto::v1 as pb;
-    let fx = fixture();
-    let url = serve_channel(&fx.store, &fx.hub, Default::default()).await;
-    let (a_rt, a_cred) = fx.enrol_runtime(fx.a, "mbp");
-    let mut a_fake = Fake::connect(&url, &a_cred, "launch-a", 0).await.unwrap();
-    a_fake.snapshot(&[a_secret_session("working")]).await.unwrap();
-    let before = fx.until(&fx.a_app, "/api/fabric/sessions", |o| o.contains(A_SESSION)).await;
-    let a_rows = || fx.store.lock(Scope::User(fx.a)).fabric_sessions().unwrap();
-    let a_before = a_rows();
-    assert_eq!(a_before.len(), 1);
-
-    // B's runtime may carry the same name: names are per person
-    let (b_rt, b_cred) = fx.enrol_runtime(fx.b, "mbp");
-    // B's credential naming A's runtime in its Hello: refused
-    let (tx, mut down) = Fake::open(&url, Some(&b_cred)).await.unwrap();
-    let hello = pb::Hello { runtime_id: a_rt.to_string(), instance_id: "launch-b".into(), version: "1".into(), last_down_seq: 0 };
-    tx.send(pb::Up { seq: 0, body: Some(pb::up::Body::Hello(hello)) }).await.unwrap();
-    assert_eq!(down.message().await.unwrap_err().code(), tonic::Code::InvalidArgument);
-
-    // B's stream sends a snapshot ("replaces everything") and then a state
-    // event, both carrying A's session id with content of B's choosing
-    let mut b_fake = Fake::connect(&url, &b_cred, "launch-b", 0).await.unwrap();
-    assert_eq!(b_fake.welcome.runtime_id, b_rt.to_string());
-    let planted = |state: &str| ScriptSession { note: "aoifeown planted".into(), since: Some(1), ..ScriptSession::new(A_SESSION, "aoifeown/planted", state) };
-    b_fake.snapshot(&[planted("exited")]).await.unwrap();
-    b_fake.state(&planted("needs_you")).await.unwrap();
-    let hers = fx.until(&fx.b_app, "/api/fabric/sessions", |o| o.contains("\"needs_you\"")).await;
-    fx.no_leak_besides("B's fleet", &hers, &[]);
-    assert!(hers.contains("aoifeown/planted") && !hers.contains(&a_rt.to_string()), "it landed in her own fleet: {hers}");
-    // an empty snapshot from B exits B's sessions, never A's
-    b_fake.snapshot(&[]).await.unwrap();
-    fx.until(&fx.b_app, "/api/fabric/sessions", |o| o.contains("\"exited\"")).await;
-    fx.hub.flush().await;
-
-    // A's fleet is exactly as it was: on the route, in the hub, in SQLite
-    let (_, after) = fx.call(&fx.a_app, "GET", "/api/fabric/sessions", None).await;
-    let strip = |s: &str| {
-        // last_seen_at of an online runtime is "now": compare without it
-        let mut v: Value = serde_json::from_str(s).unwrap();
-        v["runtimes"][0]["last_seen_at"] = Value::Null;
-        v
-    };
-    assert_eq!(strip(&after), strip(&before));
-    assert!(!after.contains("aoifeown"), "{after}");
-    assert_eq!(a_rows(), a_before);
-    let b_rows = fx.store.lock(Scope::User(fx.b)).fabric_sessions().unwrap();
-    assert_eq!(b_rows.iter().map(|s| (s.runtime_id, s.user_id, s.address.as_str())).collect::<Vec<_>>(), [(b_rt, fx.b, "aoifeown/planted")]);
-    // only B was alerted about the planted session
-    let alerts = crate::fabric::tests::alerts_when(&fx.fleet_alerts, 1).await;
-    assert_eq!(alerts.iter().map(|a| (a.user, a.address.as_str())).collect::<Vec<_>>(), [(fx.b, "aoifeown/planted")]);
-
-    // nothing but a runtime credential opens the channel
-    for (what, token) in [("app token", &fx.b_app), ("connector token", &fx.b_conn), ("PAT", &fx.b_pat)] {
-        // (as B's browser, `b_app` is a cookie value: no bearer at all, just as unknown)
-        let token = token.strip_prefix(COOKIE_TOKEN).unwrap_or(token);
-        match Fake::open(&url, Some(token)).await {
-            Err(e) => assert_eq!(e.code(), Some(tonic::Code::Unauthenticated), "{what}: {e}"),
-            Ok(_) => panic!("a {what} opened the runtime channel"),
-        }
-    }
-    // and a runtime credential opens nothing else: not /api, not /mcp, not as A
-    for path in ["/api/fabric/sessions", "/api/fabric/runtimes", "/api/fabric/stream", "/api/docs", "/api/changes", "/mcp"] {
-        for cred in [&a_cred, &b_cred] {
-            let (st, out) = fx.call(cred, "GET", path, None).await;
-            assert_eq!(st, StatusCode::UNAUTHORIZED, "{path}: {out}");
-            fx.no_leak(path, &out);
-        }
-    }
-    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "orient", "arguments": {}}});
-    assert_eq!(fx.call(&b_cred, "POST", "/mcp", Some(call)).await.0, StatusCode::UNAUTHORIZED, "no MCP tool call either");
-}
-
-// ---- Agent Fabric, Slices 2-5 (ADR 0008) ----
-
-/// B sees nothing of A's turns, attention items, orders, settings, pairing
-/// offers, projects or conversations; cannot submit into A's fleet; and
-/// B's agents cannot reach A's sessions or mail by address, fabric or id.
-#[tokio::test]
-async fn agent_fabric_work_is_its_owners_alone() {
-    use crate::fabric::phone::Phone;
-    use crate::fabric::tests::serve_channel;
-    use taisce_runtime_proto::fake::{Fake, ScriptAttention, ScriptSend, ScriptSession, ScriptTurn};
-    use taisce_runtime_proto::v1 as pb;
-    let fx = fixture();
-    let url = serve_channel(&fx.store, &fx.hub, Default::default()).await;
-    // A: a Mac with two sessions, a paired phone, a turn, an approval, an
-    // order, settings, a pairing offer, a conversation, a project switch
-    let (a_rt, a_cred) = fx.enrol_runtime(fx.a, "zebrasecret-mac");
-    let mut a = Fake::connect(&url, &a_cred, "launch-a", 0).await.unwrap();
-    let other = "0196f3a0-0000-7000-8000-0000000000aa";
-    a.snapshot(&[a_secret_session("working"), ScriptSession { project: "zebrasecret project".into(), ..ScriptSession::new(other, "zebrasecret/other", "idle") }])
-        .await
-        .unwrap();
-    let mut phone = Phone::new("a's phone");
-    a.side.pair(&phone.public_key, "zebrasecret phone");
-    a.status().await.unwrap();
-    a.turn(&ScriptTurn { session: A_SESSION.into(), prompt: "zebrasecret prompt".into(), reply: "zebrasecret reply".into(), ..Default::default() }).await.unwrap();
-    a.ask(&ScriptAttention { session: A_SESSION.into(), kind: "approval".into(), text: "zebrasecret command".into(), ..Default::default() }).await.unwrap();
-    let sent = a
-        .send_mail(&ScriptSend { from: other.into(), to: "zebrasecret/main".into(), kind: "ask".into(), body: "zebrasecret question".into(), ..Default::default() })
-        .await
-        .unwrap();
-    let a_message = sent.sent[0].message_id.clone();
-    a.drained().await.unwrap();
-    let a_rt_s = a_rt.to_string();
-    fx.until(&fx.a_app, "/api/fabric/runtimes", |o| o.contains("zebrasecret phone")).await;
-    let (body, a_order) = phone.send(&a_rt_s, A_SESSION, "zebrasecret order text", "");
-    assert_eq!(fx.call(&fx.a_app, "POST", "/api/fabric/orders", Some(body)).await.0, StatusCode::ACCEPTED);
-    let rail = pb::Guardrail { id: "zebrasecret-rail".into(), label: "zebrasecret".into(), enabled: true, pattern: "zebrasecret".into(), ..Default::default() };
-    let (st, out) = fx.call(&fx.a_app, "PUT", "/api/fabric/settings", Some(phone.settings(1, pb::Settings { guardrails: vec![rail], ..Default::default() }))).await;
-    assert_eq!(st, StatusCode::OK, "{out}");
-    let code = a.pairing_code("taisce.example");
-    let pairing = Phone::new("a's tablet").seal(&code, "zebrasecret tablet");
-    let a_pairing = pairing["pairing_id"].as_str().unwrap().to_string();
-    assert_eq!(fx.call(&fx.a_app, "POST", "/api/fabric/pairing", Some(pairing)).await.0, StatusCode::ACCEPTED);
-    assert_eq!(fx.call(&fx.a_app, "PUT", "/api/fabric/projects/zebrasecret%20project", Some(json!({"private_notifications": true}))).await.0, StatusCode::OK);
-    let mine = fx.until(&fx.a_app, "/api/fabric/conversations", |o| o.contains("zebrasecret/other")).await;
-    let a_conv = serde_json::from_str::<Value>(&mine).unwrap()["conversations"][0]["id"].as_str().unwrap().to_string();
-    let attn = fx.until(&fx.a_app, "/api/fabric/attention", |o| o.contains("zebrasecret command")).await;
-    let a_item = serde_json::from_str::<Value>(&attn).unwrap()["items"][0]["id"].as_str().unwrap().to_string();
-    fx.until(&fx.a_app, &format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/turns"), |o| o.contains("zebrasecret prompt")).await;
-
-    // B, with a Mac of her own: every list is hers alone
-    let (b_rt, b_cred) = fx.enrol_runtime(fx.b, "air");
-    let mut b = Fake::connect(&url, &b_cred, "launch-b", 0).await.unwrap();
-    b.snapshot(&[ScriptSession::new(B_SESSION, "aoifeown/main", "idle")]).await.unwrap();
-    b.drained().await.unwrap();
-    fx.until(&fx.b_app, "/api/fabric/sessions", |o| o.contains(B_SESSION)).await;
-    let blank = |what: &str, out: &str| {
-        fx.no_leak(what, out);
-        for s in [a_rt.to_string(), A_SESSION.to_string(), a_order.clone(), a_conv.clone(), a_pairing.clone(), a_item.clone(), a_message.clone()] {
-            assert!(!out.contains(&s), "{what} names {s}: {out}");
-        }
-    };
-    for path in [
-        "/api/fabric/sessions",
-        "/api/fabric/attention",
-        "/api/fabric/orders",
-        "/api/fabric/turns?since=0",
-        "/api/fabric/turns?since_seq=0",
-        "/api/fabric/settings",
-        "/api/fabric/fabrics",
-        "/api/fabric/projects",
-        "/api/fabric/conversations",
-    ] {
-        let (st, out) = fx.b("GET", path, None).await;
-        assert_eq!(st, StatusCode::OK, "{path}: {out}");
-        blank(path, &out);
-    }
-    // A's order id is no cursor into anything of hers
-    let path = format!("/api/fabric/orders?before=9999999999&before_id={a_order}");
-    let (st, out) = fx.b("GET", &path, None).await;
-    assert_eq!(st, StatusCode::OK, "{path}: {out}");
-    blank(&path, &out);
-    // A's things by id: not found, never forbidden
-    for path in [
-        format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/turns"),
-        format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/turns?after=0"),
-        format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/turns?after=0&after_id=t1"),
-        format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/turns?after_seq=0"),
-        format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/turns?before=9999999999&before_id=t1"),
-        format!("/api/fabric/orders/{a_order}"),
-        format!("/api/fabric/pairing/{a_pairing}"),
-        format!("/api/fabric/conversations/{a_conv}"),
-    ] {
-        let (st, out) = fx.b("GET", &path, None).await;
-        assert_eq!(st, StatusCode::NOT_FOUND, "{path}: {out}");
-        blank(&path, &out);
-    }
-    for (method, path) in [
-        ("DELETE", format!("/api/fabric/orders/{a_order}")),
-        ("DELETE", format!("/api/fabric/attention/{a_item}")),
-        ("POST", format!("/api/fabric/conversations/{a_conv}/continue")),
-        ("POST", format!("/api/fabric/conversations/{a_conv}/stop")),
-        ("POST", format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/follow")),
-        ("DELETE", format!("/api/fabric/sessions/{a_rt}/{A_SESSION}/follow")),
-    ] {
-        let (st, out) = fx.b(method, &path, None).await;
-        assert_eq!(st, StatusCode::NOT_FOUND, "{method} {path}: {out}");
-        blank(&path, &out);
-    }
-    // she cannot submit into A's fleet: A's runtime does not exist for her,
-    // and her own device is paired with nothing
-    let (body, _) = Phone::new("b's phone").send(&a_rt_s, A_SESSION, "aoife was here", "");
-    let (st, out) = fx.b("POST", "/api/fabric/orders", Some(body)).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{out}");
-    blank("an order at A's runtime", &out);
-    // A's phone's own signed order, replayed by B: still not her runtime
-    let (body, _) = phone.send(&a_rt_s, A_SESSION, "replayed by aoife", "");
-    let (st, out) = fx.b("POST", "/api/fabric/orders", Some(body)).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{out}");
-    let (st, out) = fx.b("PUT", "/api/fabric/settings", Some(Phone::new("b's phone").settings(1, Default::default()))).await;
-    assert_eq!((st, serde_json::from_str::<Value>(&out).unwrap()["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("unknown_device")));
-    let (st, out) = fx.b("POST", "/api/fabric/pairing", Some(json!({"runtime_id": a_rt, "pairing_id": uuid::Uuid::now_v7().to_string(), "sealed": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}))).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "{out}");
-    let (st, out) = fx.b("PUT", "/api/fabric/projects/zebrasecret%20project", Some(json!({"text_off": true}))).await;
-    assert_eq!(st, StatusCode::OK, "her own switch for a name, not A's: {out}");
-    let a_projects = fx.call(&fx.a_app, "GET", "/api/fabric/projects", None).await.1;
-    assert!(a_projects.contains(r#""private_notifications":true"#) && !a_projects.contains(r#""text_off":true"#), "{a_projects}");
-
-    // B's agents: A's sessions and mail are out of reach by every route
-    let reply = |r: pb::CallReply| match r.reply {
-        Some(pb::call_reply::Reply::Send(s)) => s,
-        other => panic!("{other:?}"),
-    };
-    let send = |to: &str, kind: pb::MessageKind, reply_to: &str| {
-        pb::call_request::Tool::Send(pb::SendRequest { to: to.into(), kind: kind as i32, body: "aoife asks".into(), reply_to: reply_to.into(), ..Default::default() })
-    };
-    for to in ["zebrasecret/main", "zebrasecret/other", "zebrasecret project"] {
-        let r = reply(b.call(B_SESSION, send(to, pb::MessageKind::Note, "")).await.unwrap());
-        assert_eq!(r.sent[0].delivery, pb::Delivery::NoSuchAddress as i32, "{to}: {r:?}");
-        assert!(r.candidates.is_empty(), "{to}: {r:?}");
-        // the words echo the address she wrote; nothing else may name A's
-        assert!(r.sent[0].recipient.is_none() && r.sent[0].message_id.is_empty(), "{to}: {r:?}");
-    }
-    let r = reply(b.call(B_SESSION, send("", pb::MessageKind::Reply, &a_message)).await.unwrap());
-    assert_eq!(r.sent[0].delivery, pb::Delivery::NoSuchMessage as i32, "{r:?}");
-    let who = b.call(B_SESSION, pb::call_request::Tool::Who(pb::WhoRequest { all: true })).await.unwrap();
-    blank("who", &format!("{who:?}"));
-    let inbox = b.call(B_SESSION, pb::call_request::Tool::Inbox(pb::InboxRequest { limit: 50 })).await.unwrap();
-    blank("inbox", &format!("{inbox:?}"));
-    let acked = b.call(B_SESSION, pb::call_request::Tool::InboxAck(pb::InboxAckRequest { message_ids: vec![a_message.clone()] })).await.unwrap();
-    assert_eq!(acked.reply, Some(pb::call_reply::Reply::InboxAck(pb::InboxAckReply { acknowledged: 0 })));
-    // naming A's session as the caller: not one of her runtime's
-    let err = b.call(A_SESSION, pb::call_request::Tool::Inbox(pb::InboxRequest { limit: 50 })).await.unwrap_err();
-    assert_eq!(err.code(), Some(tonic::Code::NotFound));
-    // A's mail is still there, unread, for A
-    let (mail, _) = fx.store.lock(Scope::User(fx.a)).fabric_inbox(a_rt, uuid::Uuid::parse_str(A_SESSION).unwrap(), 10).unwrap();
-    assert_eq!(mail.len(), 1);
-    assert_eq!(b_rt.to_string().len(), 36);
-
-    // the human-only rule: a connector is refused, a PAT never reaches /api
-    for (method, path) in [("POST", "/api/fabric/orders"), ("PUT", "/api/fabric/settings"), ("POST", "/api/fabric/pairing"), ("GET", "/api/fabric/attention")] {
-        let (st, out) = fx.call(&fx.b_conn, method, path, Some(json!({}))).await;
-        assert_eq!(st, StatusCode::FORBIDDEN, "connector {method} {path}: {out}");
-        let (st, _) = fx.call(&fx.b_pat, method, path, Some(json!({}))).await;
-        assert_eq!(st, StatusCode::UNAUTHORIZED, "PAT {method} {path}");
-    }
-}
-
 /// Code review 2026-11-22, item 1: an agent cannot accept its own parked
 /// proposal by switching its `as` label between `doc_op` and `resolve`. The
 /// exact bypass: B's PAT trashes B's own doc as `claude:a` (red, parked),
@@ -4085,7 +3559,7 @@ async fn a_connector_cannot_write_as_a_pats_principal_nor_vice_versa() {
 
 /// Code review 2026-11-22, item 3: a live stream ends once the grant it was
 /// opened with is revoked (re-checked every `STREAM_RECHECK`, 200 ms under
-/// test), on both the change feed and the fleet stream. A stream whose
+/// test), on the change feed. A stream whose
 /// grant stays live keeps going.
 #[tokio::test]
 async fn a_stream_ends_once_its_grant_is_revoked() {
@@ -4112,13 +3586,11 @@ async fn a_stream_ends_once_its_grant_is_revoked() {
         }
     }
     let changes = open("/api/changes/stream?since=0", fx.b_app.clone()).await;
-    let fleet = open("/api/fabric/stream", fx.b_app.clone()).await;
     // A's streams: her grant is untouched
     let a_changes = open("/api/changes/stream?since=0", fx.a_app.clone()).await;
     let revoked = fx.store.lock(Scope::System).oauth_revoke_by_token(&hash_secret(&fx.b_app), "test", now()).unwrap();
     assert!(revoked.is_some());
     let wait = std::time::Duration::from_secs(3);
     assert!(ends_within(changes, wait).await, "the change feed outlived the revoke");
-    assert!(ends_within(fleet, wait).await, "the fleet stream outlived the revoke");
     assert!(!ends_within(a_changes, std::time::Duration::from_millis(800)).await, "a live grant's stream keeps going");
 }
