@@ -11,7 +11,6 @@ const SCHEMA: &str = include_str!("schema.sql");
 const WORKSPACES_SCHEMA: &str = include_str!("workspaces.sql");
 const SHARES_SCHEMA: &str = include_str!("shares.sql");
 const BOOKS_SCHEMA: &str = include_str!("books.sql");
-const FABRIC_SCHEMA: &str = include_str!("fabric.sql");
 
 pub struct SqliteStore {
     pub(crate) conn: Connection,
@@ -59,7 +58,6 @@ impl SqliteStore {
         conn.execute_batch(WORKSPACES_SCHEMA)?;
         conn.execute_batch(SHARES_SCHEMA)?;
         conn.execute_batch(BOOKS_SCHEMA)?;
-        conn.execute_batch(FABRIC_SCHEMA)?;
         // a pre-release books db (the column came after the table)
         add_column_if_missing(&conn, "ereader", "kosync_key_hash_alt", "TEXT NOT NULL DEFAULT ''")?;
         // v14: colour covers (books.sql documents each column)
@@ -78,23 +76,7 @@ impl SqliteStore {
         }
         // v15: a share link's sub-pages (shares.sql): which page a comment is on
         add_column_if_missing(&conn, "share_link_comments", "page", "TEXT")?;
-        // ADR 0008, on a v16 database from before Slices 2-5 (fabric.sql
-        // documents each column)
-        add_column_if_missing(&conn, "fabric_runtimes", "status", "TEXT NOT NULL DEFAULT '{}'")?;
-        add_column_if_missing(&conn, "fabric_runtimes", "ended_clean", "INTEGER NOT NULL DEFAULT 0")?;
-        for (col, decl) in [
-            ("following", "INTEGER NOT NULL DEFAULT 0"),
-            ("fabric_id", "TEXT NOT NULL DEFAULT ''"),
-            ("turn_id", "TEXT NOT NULL DEFAULT ''"),
-            ("queue", "TEXT NOT NULL DEFAULT '[]'"),
-            ("queue_paused", "TEXT NOT NULL DEFAULT ''"),
-        ] {
-            add_column_if_missing(&conn, "fabric_sessions", col, decl)?;
-        }
-        // v17: the turns' insertion sequence (fabric.sql)
-        add_column_if_missing(&conn, "fabric_turns", "seq", "INTEGER")?;
         backfill(&conn)?;
-        sequence_turns(&conn)?;
         Ok(Self { conn, scope: Scope::System })
     }
 
@@ -133,6 +115,9 @@ fn migrate_pre_schema(conn: &Connection) -> Result<()> {
     // federation is gone. Children before parents: foreign keys are on and
     // a DROP is an implicit DELETE. Idempotent, so it runs on every open.
     drop_federation_tables(conn)?;
+    // v20: Agent Fabric (ADR 0007/0008, superseded) is gone; its tables go
+    // the same way, on every open.
+    drop_fabric_tables(conn)?;
     // block_vec: the first cut referenced blocks(id) without ON DELETE
     // CASCADE, so a hard block delete failed the FK once the block had been
     // embedded. Rebuild once with the cascade.
@@ -229,6 +214,43 @@ fn drop_federation_tables(conn: &Connection) -> Result<()> {
     }
     // hub mode's settings went with it
     tx.execute("DELETE FROM settings WHERE key LIKE 'hub.%'", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The tables Agent Fabric (ADR 0007/0008, superseded) kept, children
+/// first (every other one references `fabric_runtimes`). Their indexes go
+/// with them; there were no triggers and no settings.
+const FABRIC_TABLES: [&str; 11] = [
+    "fabric_messages",
+    "fabric_conversations",
+    "fabric_pairings",
+    "fabric_projects",
+    "fabric_settings",
+    "fabric_orders",
+    "fabric_attention",
+    "fabric_turn_seq",
+    "fabric_turns",
+    "fabric_sessions",
+    "fabric_runtimes",
+];
+
+fn drop_fabric_tables(conn: &Connection) -> Result<()> {
+    let present: i64 = conn.query_row(
+        &format!(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ({})",
+            FABRIC_TABLES.map(|t| format!("'{t}'")).join(", ")
+        ),
+        [],
+        |r| r.get(0),
+    )?;
+    if present == 0 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for t in FABRIC_TABLES {
+        tx.execute_batch(&format!("DROP TABLE IF EXISTS {t};"))?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -524,7 +546,7 @@ fn widen_ops_op_type_check(conn: &Connection) -> Result<()> {
 /// Populate FTS and edges for rows that predate their triggers/extraction.
 /// Gated on user_version: count(*) on an external-content FTS table proxies
 /// the content table, so emptiness is unobservable — version it instead.
-const SCHEMA_VERSION: i64 = 19;
+const SCHEMA_VERSION: i64 = 20;
 
 /// Every outstanding step and the version bump commit together: a crash
 /// mid-backfill re-runs the whole thing next open instead of leaving a
@@ -595,19 +617,8 @@ fn backfill(conn: &Connection) -> Result<()> {
     // doc-purge trigger, created IF NOT EXISTS by init; the comments' `page`
     // column, added by init when missing). Nothing to backfill: every
     // existing link is a single-doc link and its comments are on the root.
-    // v16: Agent Fabric (fabric.sql: fabric_runtimes, fabric_sessions, and
-    // for ADR 0008 the turns, attention, orders, settings, projects,
-    // pairings, conversations and messages tables). Created IF NOT EXISTS
-    // by init, the later columns added when missing; nothing to backfill.
-    if version < 17 {
-        // v17: Agent Fabric turns get an insertion sequence (the column is
-        // added by init when missing): the rows already held are numbered
-        // in the order they were stored, and the column is indexed
-        tx.execute_batch(
-            "UPDATE fabric_turns SET seq = rowid WHERE seq IS NULL;
-             CREATE INDEX IF NOT EXISTS fabric_turns_seq ON fabric_turns (seq);",
-        )?;
-    }
+    // v16, v17: Agent Fabric's tables and its turns' sequence (cut; v20
+    // drops them, in migrate_pre_schema).
     // v19: per-doc update counters (schema.sql: doc_row_revs and its
     // triggers, created IF NOT EXISTS by init). Nothing to backfill: a doc
     // with no row counts 0 until its next update.
@@ -618,33 +629,9 @@ fn backfill(conn: &Connection) -> Result<()> {
         // (code review 2026-11-22, item 15)
         tx.execute_batch("CREATE INDEX IF NOT EXISTS ops_by_target ON ops (target_block);")?;
     }
+    // v20: Agent Fabric is gone (drop_fabric_tables, before the schema runs).
+    // Nothing to backfill.
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    tx.commit()?;
-    Ok(())
-}
-
-/// Every open: lift the turn counter past every stored `seq`, and number
-/// the turns stored without one (by a binary from before v17, after a
-/// rollback) in the order they were stored. Cheap when there are none (the
-/// seq index finds NULLs).
-fn sequence_turns(conn: &Connection) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    tx.execute(
-        "UPDATE fabric_turn_seq SET next = MAX(next, (SELECT COALESCE(MAX(seq), 0) + 1 FROM fabric_turns)) WHERE id = 1",
-        [],
-    )?;
-    let bare: Vec<i64> = {
-        let mut st = tx.prepare("SELECT rowid FROM fabric_turns WHERE seq IS NULL ORDER BY rowid")?;
-        st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-    };
-    if !bare.is_empty() {
-        let mut next: i64 = tx.query_row("SELECT next FROM fabric_turn_seq WHERE id = 1", [], |r| r.get(0))?;
-        for rowid in bare {
-            tx.execute("UPDATE fabric_turns SET seq = ?1 WHERE rowid = ?2", params![next, rowid])?;
-            next += 1;
-        }
-        tx.execute("UPDATE fabric_turn_seq SET next = ?1 WHERE id = 1", [next])?;
-    }
     tx.commit()?;
     Ok(())
 }
@@ -5065,6 +5052,53 @@ mod tests {
         SqliteStore::open(&path).unwrap();
     }
 
+    /// v20: a v19 database's Agent Fabric tables (rows, indexes and all) are
+    /// dropped on open, with foreign keys on; everything else stays.
+    #[test]
+    fn opening_a_v19_db_with_fabric_tables_drops_them() {
+        use crate::{BlockStore, PrincipalKind};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ks.db");
+        let (doc, tom) = {
+            let mut s = SqliteStore::open(&path).unwrap();
+            let p = s.create_principal(PrincipalKind::Human, "tom", None).unwrap().id;
+            let tom = s.auth_ensure_owner(p, "tom", 1).unwrap().id;
+            let (doc, _) = crate::import::import_markdown(&mut s, "Kept", None, p, "# A\n\nbody\n").unwrap();
+            // the schema as v19 left it, with a row in every table
+            s.conn.execute_batch(include_str!("testdata/fabric-v19.sql")).unwrap();
+            s.conn
+                .execute_batch(&format!(
+                    "CREATE INDEX fabric_turns_seq ON fabric_turns (seq);
+                     INSERT INTO fabric_runtimes (id, user_id, name, credential_hash, created_at) VALUES ('rt', '{tom}', 'mbp', 'h', 1);
+                     INSERT INTO fabric_sessions (runtime_id, id, user_id, address, state, since, updated_at)
+                         VALUES ('rt', 's1', '{tom}', 'taisce/main', 'working', 1, 1);
+                     INSERT INTO fabric_turns (runtime_id, session_id, turn_id, user_id, started, ended, created_at, seq)
+                         VALUES ('rt', 's1', 't1', '{tom}', 0, 1, 1, 1);
+                     INSERT INTO fabric_attention (runtime_id, id, user_id, session_id, source, kind, raised_at, updated_at)
+                         VALUES ('rt', 'a1', '{tom}', 's1', 'runtime', 'question', 1, 1);
+                     INSERT INTO fabric_conversations (id, user_id, a_runtime, a_session, a_address, b_runtime, b_session, b_address, last_at, updated_at)
+                         VALUES ('c1', '{tom}', 'rt', 's1', 'a', 'rt', 's2', 'b', 1, 1);
+                     INSERT INTO fabric_messages (id, user_id, conversation_id, from_runtime, from_session, from_address, to_runtime, to_session, to_address, kind, sent_at, state, updated_at)
+                         VALUES ('m1', '{tom}', 'c1', 'rt', 's1', 'a', 'rt', 's2', 'b', 'note', 1, 'unread', 1);
+                     INSERT INTO settings (key, value) VALUES ('log.level', 'info');
+                     PRAGMA user_version = 19;"
+                ))
+                .unwrap();
+            (doc, tom)
+        };
+        let count = |s: &SqliteStore, sql: &str| -> i64 { s.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let s = SqliteStore::open(&path).unwrap();
+        assert_eq!(count(&s, "SELECT count(*) FROM sqlite_master WHERE name LIKE '%fabric%'"), 0, "tables and indexes gone");
+        assert_eq!(count(&s, "PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(count(&s, "SELECT count(*) FROM pragma_foreign_key_check"), 0);
+        assert_eq!(s.get_setting("log.level").unwrap().as_deref(), Some("info"));
+        assert_eq!(s.read_doc(doc).unwrap().roots.len(), 1);
+        assert_eq!(s.auth_owner().unwrap().unwrap().id, tom);
+        drop(s);
+        // a second open is a no-op
+        SqliteStore::open(&path).unwrap();
+    }
+
     /// A gardener that cannot be created (its name is taken) leaves no
     /// principal behind: the two rows commit together.
     #[test]
@@ -5130,72 +5164,6 @@ mod tests {
         assert_eq!(s.read_snapshot(|s| s.list_docs().unwrap().len()).unwrap(), 1);
     }
 
-    /// Review of this branch, items 4 and 5: a turn an older binary stored
-    /// without a seq is numbered at the next open (after every other), and a
-    /// seq is never handed out twice, even once the turns that held the
-    /// highest are deleted with their runtime.
-    #[test]
-    fn turn_seqs_only_go_up_and_bare_turns_are_numbered_at_open() {
-        use crate::{BlockStore, PrincipalKind};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ks.db");
-        let (rt, sid, first, tom) = {
-            let mut s = SqliteStore::open(&path).unwrap();
-            let p = s.create_principal(PrincipalKind::Human, "tom", None).unwrap().id;
-            let tom = s.auth_ensure_owner(p, "tom", 1).unwrap().id;
-            let rt = s.fabric_runtime_create(tom, "mbp", "h1", 1).unwrap().id;
-            let sid = Uuid::now_v7();
-            let t = crate::fabric::FabricTurn {
-                runtime_id: rt,
-                session_id: sid,
-                user_id: tom,
-                turn_id: "t1".into(),
-                address: String::new(),
-                project: String::new(),
-                prompt: String::new(),
-                reply: String::new(),
-                text_off: false,
-                tool_count: 0,
-                outcome: "{}".into(),
-                started: 1,
-                ended: 2,
-                truncated: false,
-                context_used_pct: None,
-                end_kind: "clean".into(),
-                source: "mac".into(),
-                order_id: None,
-                created_at: 2,
-                seq: 0,
-            };
-            let first = s.fabric_turn_put_seq(rt, &t).unwrap().unwrap();
-            // an older binary's insert: no seq
-            s.conn
-                .execute(
-                    "INSERT INTO fabric_turns (runtime_id, session_id, turn_id, user_id, started, ended, created_at)
-                     VALUES (?1, ?2, 'old-binary', ?3, 0, 1, 1)",
-                    params![rt.to_string(), sid.to_string(), tom.to_string()],
-                )
-                .unwrap();
-            (rt, sid, first, tom)
-        };
-        let mut s = SqliteStore::open(&path).unwrap();
-        let got = s.fabric_turns_after_seq(rt, sid, first, 10).unwrap();
-        assert_eq!(got.iter().map(|t| t.turn_id.as_str()).collect::<Vec<_>>(), ["old-binary"], "numbered after t1");
-        let bare = got[0].seq;
-        assert!(bare > first);
-        // the runtime (and its turns) go; a new runtime's turn still gets a
-        // higher seq than any handed out
-        s.conn.execute("DELETE FROM fabric_runtimes WHERE id = ?1", [rt.to_string()]).unwrap();
-        let rt2 = s.fabric_runtime_create(tom, "air", "h2", 1).unwrap().id;
-        let t = crate::fabric::FabricTurn { runtime_id: rt2, turn_id: "t2".into(), ..got[0].clone() };
-        let next = s.fabric_turn_put_seq(rt2, &t).unwrap().unwrap();
-        assert!(next > bare, "{next} > {bare}");
-        drop(s);
-        let mut s = SqliteStore::open(&path).unwrap();
-        let t = crate::fabric::FabricTurn { runtime_id: rt2, turn_id: "t3".into(), ..got[0].clone() };
-        assert!(s.fabric_turn_put_seq(rt2, &t).unwrap().unwrap() > next, "across a reopen too");
-    }
-
     /// v18: an older database gets `ops_by_target`, and the hot lookups by
     /// target block use it instead of scanning the ledger.
     #[test]
@@ -5222,50 +5190,6 @@ mod tests {
             let p = plan(sql);
             assert!(p.contains("ops_by_target"), "{sql}: {p}");
         }
-    }
-
-    /// v17: a v16 database's Agent Fabric turns get their insertion
-    /// sequence, numbered in the order they were stored, and the index.
-    #[test]
-    fn v17_numbers_existing_turns_in_stored_order() {
-        use crate::{BlockStore, PrincipalKind};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("ks.db");
-        let (rt, sid) = {
-            let mut s = SqliteStore::open(&path).unwrap();
-            let p = s.create_principal(PrincipalKind::Human, "tom", None).unwrap().id;
-            let tom = s.auth_ensure_owner(p, "tom", 1).unwrap().id;
-            let rt = s.fabric_runtime_create(tom, "mbp", "h1", 1).unwrap().id;
-            let sid = Uuid::now_v7();
-            for (id, ended) in [("first", 300), ("second", 100)] {
-                s.conn
-                    .execute(
-                        "INSERT INTO fabric_turns (runtime_id, session_id, turn_id, user_id, started, ended, created_at)
-                         VALUES (?1, ?2, ?3, ?4, 0, ?5, ?5)",
-                        params![rt.to_string(), sid.to_string(), id, tom.to_string(), ended],
-                    )
-                    .unwrap();
-            }
-            // back to a v16 file: no column, no index
-            s.conn
-                .execute_batch("DROP INDEX fabric_turns_seq; ALTER TABLE fabric_turns DROP COLUMN seq; PRAGMA user_version = 16;")
-                .unwrap();
-            (rt, sid)
-        };
-        let mut s = SqliteStore::open(&path).unwrap();
-        let v: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, SCHEMA_VERSION);
-        let idx: i64 = s
-            .conn
-            .query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'fabric_turns_seq'", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(idx, 1);
-        let got = s.fabric_turns_after_seq(rt, sid, 0, 10).unwrap();
-        assert_eq!(got.iter().map(|t| t.turn_id.as_str()).collect::<Vec<_>>(), ["first", "second"], "stored order, not ended");
-        assert!(got[0].seq > 0 && got[1].seq > got[0].seq);
-        let t = crate::fabric::FabricTurn { turn_id: "third".into(), seq: 0, ..got[0].clone() };
-        let next = s.fabric_turn_put_seq(rt, &t).unwrap().unwrap();
-        assert!(next > got[1].seq);
     }
 
     /// v7: reviewer gardeners are disabled once (rows and runs kept), and no
