@@ -21,8 +21,6 @@ targets:
     sources:
       - path: Taisce
         excludes: ["Resources/reladraw/**", "Resources/reader/**"]
-      # shared with the notification service extension (question buttons)
-      - path: Shared
       # reladraw is ES modules importing each other by relative path: a
       # folder reference keeps them together as reladraw/ in the bundle
       - path: Taisce/Resources/reladraw
@@ -36,8 +34,6 @@ targets:
     dependencies:
       - package: TaisceKit
         product: TaisceKit
-      # Agent Fabric: a question's choices as notification buttons
-      - target: TaisceNotifications
       # SQL blocks' Postgres driver (PostgresNIO, SwiftNIO, NIOSSL): the Mac only
       - package: TaisceKit
         product: TaisceSQLPostgres
@@ -103,9 +99,6 @@ targets:
         # Debug builds use Support/Info-Debug.plist, this plus the
         # loopback exception for scratch daemons; keep the two in step.
         NSLocalNetworkUsageDescription: Taisce connects to your server on this network.
-        # Agents: scanning the pairing code a Mac shows
-        NSCameraUsageDescription: Taisce reads the pairing code your Mac shows, to pair this device with it.
-        NSFaceIDUsageDescription: Taisce asks for Face ID before it lets an agent run something your guardrails hold.
         # APNs: silent content-available pushes wake the app for one catch-up
         UIBackgroundModes: [remote-notification]
         # Lapis type: Newsreader (OFL, Resources/Fonts), two variable fonts
@@ -116,31 +109,6 @@ targets:
           - UTTypeIdentifier: ie.null.taisce.doc-reference
             UTTypeDescription: Taisce doc
             UTTypeConformsTo: [public.data]
-  TaisceNotifications:
-    type: app-extension
-    platform: iOS
-    deploymentTarget: "26.0"
-    sources:
-      - NotificationService
-      - Shared
-    info:
-      path: NotificationService/Info.plist
-      properties:
-        CFBundleDisplayName: Taisce Notifications
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.usernotifications.service
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
-    settings:
-      base:
-        # the app's id with a suffix (UI runs on the Mac override TAISCE_BUNDLE_ID for both)
-        TAISCE_BUNDLE_ID: ie.null.taisce
-        PRODUCT_BUNDLE_IDENTIFIER: $(TAISCE_BUNDLE_ID).notifications
-        SUPPORTS_MACCATALYST: YES
-        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
-        TARGETED_DEVICE_FAMILY: "1,2,6"
-        CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: 6UP35L9425
-        ENABLE_HARDENED_RUNTIME: YES
   TaisceTests:
     type: bundle.unit-test
     platform: iOS
@@ -173,11 +141,6 @@ targets:
           NSAllowsLocalNetworking: true
     dependencies:
       - target: Taisce
-      # the stand-in fabric server signs attention requests, opens pairing
-      # seals and reads orders with the kit's own encoder (a separate
-      # process from the app, so linking it here duplicates nothing)
-      - package: TaisceKit
-        product: TaisceKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ie.null.taisce.uitests

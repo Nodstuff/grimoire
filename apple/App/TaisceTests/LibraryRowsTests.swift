@@ -102,3 +102,11 @@ final class Asked: @unchecked Sendable {
     func add(_ id: String) { lock.withLock { if !seen.contains(id) { seen.append(id) } } }
     var ids: [String] { lock.withLock { seen } }
 }
+
+/// A flag set from any thread.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    func set() { lock.withLock { on = true } }
+    var value: Bool { lock.withLock { on } }
+}

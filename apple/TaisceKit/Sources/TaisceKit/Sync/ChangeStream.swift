@@ -17,7 +17,7 @@ extension APIClient {
 
     /// One Server-Sent Events connection to `path`, as the parser's output
     /// (events, the server's `retry:`, heartbeat comments). The plumbing
-    /// under `changeStream` and `fleetStream`.
+    /// under `changeStream`.
     func eventStream(_ path: String, lastEventID: String? = nil) -> AsyncThrowingStream<SSEOutput, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {

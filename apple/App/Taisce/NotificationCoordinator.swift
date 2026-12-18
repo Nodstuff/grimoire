@@ -269,17 +269,9 @@ final class SystemDueAlertCenter: DueAlertCenter {
 
     func registerCategory() {
         let actions = DueAlertAction.allCases.map { UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: []) }
-        let ours = Set([
+        center.setNotificationCategories([
             UNNotificationCategory(identifier: NotificationCoordinator.category, actions: actions, intentIdentifiers: [], options: []),
-        ] + FabricPush.categories)
-        let center = center
-        // Agent Fabric's beside To-dos'. Setting replaces every category the
-        // app has, so the per-question ones the notification extension
-        // registered are read and kept, not wiped.
-        Task {
-            let kept = await center.notificationCategories().filter { $0.identifier.hasPrefix(FabricPush.Category.questionPrefix) }
-            center.setNotificationCategories(ours.union(kept))
-        }
+        ])
     }
 
     func pending() async -> [PlannedAlert] {
@@ -335,15 +327,8 @@ final class DueAlertDelegate: NSObject, UNUserNotificationCenterDelegate, Sendab
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let info = notification.request.content.userInfo
-        if let doc = ShareCommentPush.docID(from: info) {
+        if let doc = ShareCommentPush.docID(from: notification.request.content.userInfo) {
             await MainActor.run { ShareCommentPush.arrived(doc) }
-        }
-        if FabricSessionPush.session(from: info) != nil {
-            return await MainActor.run { FabricSessionPush.presentation() }
-        }
-        if let p = FabricPush.pointer(from: info) {
-            return await MainActor.run { FabricPush.presentation(p) }
         }
         return [.banner, .list, .sound]
     }
@@ -352,22 +337,6 @@ final class DueAlertDelegate: NSObject, UNUserNotificationCenterDelegate, Sendab
         let info = response.notification.request.content.userInfo
         if let doc = ShareCommentPush.docID(from: info) {
             await MainActor.run { ShareCommentPush.deliver(doc) }
-            return
-        }
-        if let session = FabricSessionPush.session(from: info) {
-            await MainActor.run { FabricSessionPush.deliver(session) }
-            return
-        }
-        if let p = FabricPush.pointer(from: info) {
-            let action = response.actionIdentifier
-            if action == UNNotificationDefaultActionIdentifier {
-                await MainActor.run { FabricPush.open(p) }
-            } else if action != UNNotificationDismissActionIdentifier {
-                let text = (response as? UNTextInputNotificationResponse)?.userText
-                if let failure = await FabricPush.act(p, action: action, text: text), !failure.isEmpty {
-                    await FabricPush.report(failure, about: response.notification.request.content.title)
-                }
-            }
             return
         }
         guard let action = DueAlertAction(rawValue: response.actionIdentifier),

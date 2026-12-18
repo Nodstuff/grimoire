@@ -115,6 +115,34 @@ import Testing
         #expect(k["workspace_id"] == nil && k["parent_doc_id"] as? String == "p1")
     }
 
+    /// A cache from before the Agent Fabric cut ran v5-v7 and holds turns:
+    /// it opens, sheds both tables, and keeps its docs.
+    @Test func aCacheWithFabricTurnsShedsThem() async throws {
+        let q = try DatabaseQueue()
+        try Cache.migrator.migrate(q, upTo: "v4-multi-user")
+        try await q.write { db in
+            try db.execute(sql: """
+                INSERT INTO docs(id, parent_id, title, current_epoch, sort_key, status, is_canvas, is_shared, mirror_permission, body_epoch) VALUES
+                ('d', NULL, 'Kept', 1, 'a', NULL, 0, 0, NULL, NULL);
+                CREATE TABLE fabric_turns (runtime_id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL, ended INTEGER NOT NULL,
+                    started INTEGER NOT NULL, reply_length INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (runtime_id, session_id, turn_id));
+                CREATE INDEX fabric_turns_by_end ON fabric_turns (runtime_id, session_id, ended);
+                CREATE TABLE fabric_turn_sessions (runtime_id TEXT NOT NULL, session_id TEXT NOT NULL, older BOOLEAN NOT NULL,
+                    synced INTEGER, synced_seq INTEGER, PRIMARY KEY (runtime_id, session_id));
+                INSERT INTO fabric_turns VALUES ('rt', 's', 't1', 2, 1, 0, X'7B7D');
+                INSERT INTO fabric_turn_sessions VALUES ('rt', 's', 0, 2, NULL);
+                INSERT INTO grdb_migrations(identifier) VALUES ('v5-fabric-turns'), ('v6-fabric-synced'), ('v7-fabric-synced-seq');
+                """)
+        }
+        let cache = try Cache(writer: q)
+        let left = try await q.read { db in
+            try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE name LIKE 'fabric%'")
+        }
+        #expect(left.isEmpty, "\(left)")
+        #expect(try await cache.docs().map(\.id) == ["d"])
+        #expect(try await cache.isEmpty() == false)
+    }
+
     /// Tom's phone has a v1 cache: open one with the full Cache and keep
     /// everything but the to-do rows (rebuilt from the To-do doc on the next
     /// sync) and the cursor (reset so a bootstrap fills in workspace ids).
@@ -144,7 +172,7 @@ import Testing
         }
         let cache = try Cache(writer: q)
         let applied = try await q.read { db in try Cache.migrator.appliedIdentifiers(db) }
-        #expect(applied == ["v1", "v2", "v2-workspaces", "v3", "v4-multi-user", "v5-fabric-turns", "v6-fabric-synced", "v7-fabric-synced-seq"])
+        #expect(applied == ["v1", "v2", "v2-workspaces", "v3", "v4-multi-user", "v8-drop-fabric-turns"])
         let (outbox, docCols, todoCols, wsTable) = try await q.read { db in
             (try db.columns(in: "outbox").map(\.name), try db.columns(in: "docs").map(\.name),
              try db.columns(in: "todos").map(\.name), try db.tableExists("workspaces"))

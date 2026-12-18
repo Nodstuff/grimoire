@@ -16,16 +16,6 @@ enum Route: Hashable {
     /// a book's details (`BookDetail`), and its reader (`BookReaderScreen`)
     case book(String)
     case bookReader(String)
-    /// the fleet of Claude sessions (Today's Agents card on a phone, whose
-    /// tab bar is full; the sidebar's Agents elsewhere)
-    case agents
-    /// one session: its turns, what waits, the reply box
-    case agentSession(FleetSessionKey)
-    /// agents talking to each other, and one conversation
-    case talk
-    case conversation(String)
-    /// Settings › Agents (pairing, guardrails, fabrics), reached from Agents too
-    case agentSettings
 }
 
 /// A book to open in the reader (`Router.readingBook`).
@@ -35,7 +25,7 @@ struct ReadingTarget: Identifiable, Hashable {
 
 /// iPad and Mac sidebar selection.
 enum PadItem: Hashable {
-    case today, todos, review, books, agents, search
+    case today, todos, review, books, search
     case doc(DocID)
 }
 
@@ -53,8 +43,6 @@ enum AppCommand: Hashable {
     /// ⇧⌘I: Books, then the EPUB picker
     case addBooks
     case books, review
-    /// the fleet of Claude sessions (Agent Fabric)
-    case agents
     /// ⌘[ / ⌘]: back and forward through what the split view showed
     case back, forward
     /// ⌘F: find in the doc in front (Decision 2: ⇧⌘F is Search)
@@ -104,11 +92,6 @@ final class Router {
     var todosPath: [Route] = []
     var searchPath: [Route] = []
     var booksPath: [Route] = []
-    /// a session Agents should bring into view (a tapped notification); the
-    /// screen clears it once shown
-    var agentsFocus: FleetSessionKey?
-    /// an approval to show over everything (a row, a session, a notification)
-    var approval: AttentionRef?
 
     var padItem: PadItem? = .today
     /// the shelf Books shows on iPad and the Mac (the sidebar's Shelves and Series rows)
@@ -214,7 +197,6 @@ final class Router {
         case .todos?: .todos
         case .review?: .review
         case .book?, .bookReader?: .books
-        case .agents?, .agentSession?, .talk?, .conversation?, .agentSettings?: .agents
         case nil: padItem
         }
     }
@@ -249,43 +231,6 @@ final class Router {
 
     func showBooks() {
         if isPad { select(.books) } else { tab = .books }
-    }
-
-    /// The fleet: the sidebar's Agents, or pushed over Today on a phone
-    /// (as Review is). `focus` is a session to bring into view (a tapped
-    /// notification's).
-    func showAgents(focus: FleetSessionKey? = nil) {
-        if isPad {
-            if sidebarSelection != .agents { select(.agents) }
-        } else {
-            tab = .today
-            todayPath = [.agents]
-        }
-        if let focus { agentsFocus = focus }
-    }
-
-    /// One session's screen, over Agents.
-    func showAgentSession(_ key: FleetSessionKey) {
-        if isPad {
-            if padPath.last != .agentSession(key) {
-                select(.agents)
-                padPath = [.agentSession(key)]
-            }
-        } else {
-            tab = .today
-            todayPath = [.agents, .agentSession(key)]
-        }
-    }
-
-    /// Talk, over Agents.
-    func showTalk() {
-        if isPad {
-            select(.agents)
-            padPath = [.talk]
-        } else {
-            tab = .today
-            todayPath = [.agents, .talk]
-        }
     }
 
     /// The book open in the reader, full screen over the window (iPad and
@@ -323,15 +268,12 @@ final class Router {
         return nil
     }
 
-    /// Whether a command applies now. Nothing works before sign-in; Agents
-    /// needs a server that has (or may have) a fleet; Share
+    /// Whether a command applies now. Nothing works before sign-in; Share
     /// link needs a doc in front that you may edit (ADR 0004: not a
     /// viewer's); ⌘N needs a workspace you may add to; ⌘n needs an nth workspace.
-    func canPerform(_ command: AppCommand, signedIn: Bool, picker: WorkspacePicker, canEdit: (DocID) -> Bool = { _ in true }, canCreate: Bool = true, shares: Bool = false, agents: Bool = true) -> Bool {
+    func canPerform(_ command: AppCommand, signedIn: Bool, picker: WorkspacePicker, canEdit: (DocID) -> Bool = { _ in true }, canCreate: Bool = true, shares: Bool = false) -> Bool {
         guard signedIn else { return false }
         switch command {
-        // not on a server known to have no fleet (a LOCAL daemon)
-        case .agents: return agents
         case .shareLink:
             // SERVER mode only, a doc in front you may edit (owner or editor)
             return shares && (focusedDoc.map(canEdit) ?? false)
@@ -406,8 +348,6 @@ final class Router {
             addBooksRequest += 1
         case .books:
             showBooks()
-        case .agents:
-            showAgents()
         case .review:
             showReview()
         case .back:
@@ -452,7 +392,7 @@ final class Router {
     }
 
     /// Development launch arguments, for screenshots and UI runs:
-    /// `-tab today|library|todos|search|agents`, `-openDoc <title>`,
+    /// `-tab today|library|todos|search`, `-openDoc <title>`,
     /// `-searchQuery <text>`, `-showSettings YES`, `-tab books`, `-readBook <id>`, `-clearBookFiles YES`
     /// (Debug UI runs: drop the downloaded EPUBs). (`-serverURL <url>` is read
     /// by `AppModel` straight from UserDefaults' argument domain.)
@@ -463,8 +403,6 @@ final class Router {
         case "todos": tab = .todos; padItem = .todos
         case "search": tab = .search; padItem = .search
         case "books": tab = .books; padItem = .books
-        case "agents": showAgents()
-        case "talk": showTalk()
         case "review": showReview()
         default: break
         }

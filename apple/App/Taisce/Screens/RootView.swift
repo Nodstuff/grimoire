@@ -114,18 +114,8 @@ struct RootView: View {
         .onChange(of: model.linkCommentsRequest, initial: true) { openLinkCommentsIfFront() }
         .onChange(of: scenePhase) { openLinkCommentsIfFront() }
         .onChange(of: model.treeLoaded) { openLinkCommentsIfFront() }
-        // a tap on a session's notification: the frontmost window shows Agents with it in view
-        .onChange(of: model.fleet.request, initial: true) { openFleetSessionIfFront() }
-        .onChange(of: scenePhase) { openFleetSessionIfFront() }
-        .onChange(of: model.authPhase) { openFleetSessionIfFront() }
-        .onChange(of: model.fleet.openRequest, initial: true) { openFabricPointerIfFront() }
-        .onChange(of: scenePhase) { openFabricPointerIfFront() }
         // sign-out or another account: nothing queued for the last one survives
-        .onChange(of: model.authPhase) { router.docAction = nil; router.approval = nil }
-        // an agent's approval, over whatever is showing (a row, a session, a notification)
-        .sheet(item: Binding(get: { router.approval }, set: { router.approval = $0 })) { ref in
-            ApprovalSheet(itemID: ref.id).environment(model).environment(router)
-        }
+        .onChange(of: model.authPhase) { router.docAction = nil }
         // ADR 0004: an unshared doc closes, with a gentle note
         .onChange(of: model.revocation) { _, r in
             guard let r, router.drop(r.docs) else { return }
@@ -157,36 +147,6 @@ extension RootView {
         guard let doc = model.takeLinkCommentsRequest() else { return }
         router.openLinkComments(doc)
         Task { try? await model.shareLinks.load(doc: doc) }
-    }
-}
-
-extension RootView {
-    /// Takes a waiting session-notification request if this window is the
-    /// one in front and someone is signed in (Agents needs no tree).
-    func openFleetSessionIfFront() {
-        guard model.fleet.request != nil, !model.isCheckingAuth, !model.needsSignIn,
-              FrontWindow.isFront(window.window, scenePhase: scenePhase)
-        else { return }
-        guard let session = model.fleet.takeRequest() else { return }
-        // the session itself, with Agents (and its row, marked) beneath
-        router.showAgents(focus: session)
-        router.showAgentSession(session)
-    }
-
-    /// A fabric notification's target: an approval's sheet over its
-    /// session, a question's session, Talk for the hub's items.
-    func openFabricPointerIfFront() {
-        guard model.fleet.openRequest != nil, !model.isCheckingAuth, !model.needsSignIn,
-              FrontWindow.isFront(window.window, scenePhase: scenePhase)
-        else { return }
-        guard let p = model.fleet.takeOpenRequest() else { return }
-        switch p.attentionKind {
-        case .wakeOffer?, .pairPaused?, .askWaiting?:
-            router.showTalk()
-        default:
-            if let s = p.session { router.showAgentSession(s) } else { router.showAgents() }
-            if FabricPush.opensApproval(p, in: model.fleet), let id = p.itemID { router.approval = AttentionRef(id: id) }
-        }
     }
 }
 
@@ -274,20 +234,13 @@ struct RouteView: View {
         case .review: ReviewScreen()
         case .book(let id): BookDetail(id: id).id(id)
         case .bookReader(let id): BookReaderScreen(bookID: id).id(id)
-        case .agents: AgentsScreen()
-        case .agentSession(let key): AgentSessionScreen(key: key).id(key)
-        case .talk: TalkScreen()
-        case .conversation(let id): ConversationScreen(id: id).id(id)
-        case .agentSettings: FabricSettingsScreen()
         }
     }
 }
 
 /// iPhone: the native floating tab bar (Liquid Glass on iOS 26): Today,
-/// Library, Books, To-dos, and Search on its own (five is what the bar
-/// holds: a sixth folds Search into "More"). Today's badge counts what
-/// waits for you: the changes to review (its card opens the list) and the
-/// sessions that need you (Agents is a card on Today too, `Route.agents`).
+/// Library, Books, To-dos, and Search on its own. Today's badge counts the
+/// changes waiting for review (its card opens the list).
 struct PhoneRoot: View {
     @Environment(AppModel.self) private var model
     @Environment(Router.self) private var router
@@ -300,8 +253,7 @@ struct PhoneRoot: View {
                     TodayScreen().navigationDestination(for: Route.self) { RouteView(route: $0) }
                 }
             } label: { TabLabel("Today", "house") }
-            // what waits for you: changes to review, and sessions that need you (Today's Agents card)
-            .badge(model.home.summary.total + model.fleet.fleet.attentionCount())
+            .badge(model.home.summary.total)
             Tab(value: AppTab.library) {
                 NavigationStack(path: $router.libraryPath) {
                     LibraryScreen().navigationDestination(for: Route.self) { RouteView(route: $0) }
@@ -374,7 +326,6 @@ struct PadRoot: View {
         case .todos?: TodosScreen()
         case .review?: ReviewScreen()
         case .books?: BooksScreen(filter: Bindable(router).bookShelf)
-        case .agents?: AgentsScreen()
         case .search?: SearchScreen()
         case .doc(let id)?: DocScreen(docID: id).id(id)
         }
@@ -408,7 +359,7 @@ struct PadSidebar: View {
         // the Library is a LibraryTree in a plain scroll view.
         ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    // Today · To-dos · Review · Books · Agents · Search (Mac-Main, iPad-Library-Doc).
+                    // Today · To-dos · Review · Books · Search (Mac-Main, iPad-Library-Doc).
                     // To-dos counts what the To-dos screen lists; Review what waits for you.
                     SidebarItem(title: "Today", systemImage: "house", selected: shown == .today) { router.select(.today) }
                     SidebarItem(title: "To-dos", systemImage: "checkmark.circle", badge: model.openTodoCount,
@@ -422,13 +373,6 @@ struct PadSidebar: View {
                     }
                     if shown == .books, model.books.availability == .available, !model.books.shelf.books.isEmpty {
                         BooksSidebarSections()
-                    }
-                    // the fleet of Claude sessions; the count is the ones that need you
-                    // (not the snoozed). Not shown on a server with no fleet (a LOCAL daemon)
-                    if model.fleet.isOffered {
-                        let needing = model.fleet.fleet.attentionCount()
-                        SidebarItem(title: "Agents", systemImage: "sparkle", badge: needing, badgeTone: needing > 0 ? .attention : .quiet,
-                                    badgeLabel: "need you", selected: shown == .agents) { router.select(.agents) }
                     }
                     SidebarItem(title: "Search", systemImage: "magnifyingglass", shortcut: "\u{21E7}\u{2318}F", selected: shown == .search) {
                         router.select(.search)
@@ -607,7 +551,7 @@ struct NewFolderPrompt: ViewModifier {
     }
 }
 
-/// A sidebar destination (Today, To-dos, Review, Books, Agents, Search): an icon,
+/// A sidebar destination (Today, To-dos, Review, Books, Search): an icon,
 /// the name, and a count (Review's in the attention yellow) or, on a
 /// keyboard, its shortcut.
 private struct SidebarItem: View {
