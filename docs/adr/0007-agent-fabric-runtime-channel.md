@@ -1,6 +1,6 @@
 # ADR 0007 — Agent Fabric: the runtime channel and the fleet (Slice 1, Watch)
 
-- **Status**: accepted (2026-11-20; revised the same day after the transport spike (§5a, the
+- **Status**: superseded (2026-12-18) — Agent Fabric was removed from the code. Was: accepted (2026-11-20; revised the same day after the transport spike (§5a, the
   rpc's name, the proxy route) and after an independent review (§5b, the silence deadline,
   the status codes)). Covers Slice 1 only; ADR 0008 adds Slices 2–5 (turns, signed orders,
   settings, pairing, agent messages) and supersedes §8's "no text in notifications".
@@ -14,6 +14,15 @@
   since the EPUB library landed) cite "ADR 0006" for the EPUB library. No such file was ever
   committed, on any branch, but the number is spoken for: a file here named 0006 would make
   those citations point at the wrong document.
+
+> **Superseded, 2026-12-18.** The owner now drives Claude sessions remotely with Rex, so
+> Agent Fabric (ADR 0007 and ADR 0008) was removed from the code in one cut: the runtime
+> channel (gRPC on its own port, `trt_` credentials, `taisce fabric runtime` CLI), the hub,
+> the `/api/fabric/*` routes and their push, `crates/runtime-proto` and
+> `proto/taisce/runtime`, the proxy route and port 7426, and the Apple app's Agents screens,
+> notification extension and turn cache. Store migration v20 drops every `fabric_*` table;
+> the app's cache migration `v8-drop-fabric-turns` drops its turn tables. Paths cited below
+> no longer exist. Kept below as the record of what was decided and built.
 
 ## Context
 

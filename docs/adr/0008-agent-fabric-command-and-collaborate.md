@@ -1,6 +1,6 @@
 # ADR 0008 — Agent Fabric: read, command, ask, collaborate (Slices 2–5)
 
-- **Status**: accepted (2026-11-21). The contract half (Phase A): the wire messages, the
+- **Status**: superseded (2026-12-18) — Agent Fabric was removed from the code. Was: accepted (2026-11-21). The contract half (Phase A): the wire messages, the
   signing rules and the viewer API. The server's implementation follows on the same branch
   and amends this ADR where building it teaches something.
 - **Who/when**: Tom + Claude, 2026-11-21
@@ -12,6 +12,15 @@
   including SIGNING. `testdata/signing-vectors.json` beside it holds test vectors (made by
   `testdata/make_vectors.py`, checked by `crates/runtime-proto/tests/signing_vectors.rs`).
   `default-settings.json` beside it holds the guardrails and limits every runtime starts with.
+
+> **Superseded, 2026-12-18.** The owner now drives Claude sessions remotely with Rex, so
+> Agent Fabric (ADR 0007 and ADR 0008) was removed from the code in one cut: the runtime
+> channel (gRPC on its own port, `trt_` credentials, `taisce fabric runtime` CLI), the hub,
+> the `/api/fabric/*` routes and their push, `crates/runtime-proto` and
+> `proto/taisce/runtime`, the proxy route and port 7426, and the Apple app's Agents screens,
+> notification extension and turn cache. Store migration v20 drops every `fabric_*` table;
+> the app's cache migration `v8-drop-fabric-turns` drops its turn tables. Paths cited below
+> no longer exist. Kept below as the record of what was decided and built.
 
 ## Context
 

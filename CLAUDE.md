@@ -20,6 +20,11 @@ What it is now: ONE personal server, **Taisce** (`https://taisce.null.ie`), plus
   hubs), hot docs and agents in the room, canvases, doc freshness views, the status chip, the
   reviewer gardener. ADRs 0002/0003 are marked superseded; a store migration dropped the
   federation tables.
+- Cut on 2026-12-18 and gone from the code: Agent Fabric (the gRPC runtime channel, `trt_`
+  runtime credentials, the hub, `/api/fabric/*`, `crates/runtime-proto`, `proto/`, the Apple
+  app's Agents screens and notification extension); remote control of Claude sessions moved
+  to Rex. ADRs 0007/0008 are marked superseded; store migration v20 dropped the fabric
+  tables, and the app's cache migration `v8-drop-fabric-turns` its turn cache.
 
 Repo: github.com/Nodstuff/grimoire (the repo keeps its old name; personal account `Nodstuff`; `gh`'s active
 account may be flipped to the work account by other sessions — push with
@@ -55,50 +60,10 @@ account may be flipped to the work account by other sessions — push with
   `/taisce/share-links/key` (base64), written to the file before every start by
   `infra/deploy/share-key.sh`. Never name a table `shares` (an open drops it).
 
-## Agent Fabric (ADR 0007)
-- A **runtime** (Workbox on the Mac) dials out to the server over gRPC and reports its Claude
-  sessions; the server keeps each person's fleet and shows it to their own app. The contract is
-  `proto/taisce/runtime/v1/runtime.proto` (crate `taisce-runtime-proto`, compiled without
-  `protoc`); the service is `crates/daemon/src/fabric/`, the tables `crates/store/src/fabric.rs`.
-- gRPC is on the runtime leg only, on its own loopback port (`serve --runtime-grpc-port`, 7426 on
-  the box, SERVER mode only), apart from the axum app and `require_auth`. Everything else stays
-  HTTPS / SSE / APNs.
-- A runtime signs in with its own credential kind (`trt_…`, `taisce fabric runtime
-  add|list|revoke` on the box). It opens that service and nothing else, and no other token
-  opens the service. The fleet (`/api/fabric/*`) answers only the person's own app or web
-  session: connector 403, PAT 401, never MCP.
-- Two more `Scope::System` uses: resolving a runtime credential to its owner, and expiring
-  sessions after 7 days. Everything a stream writes runs in its owner's `Scope::User`.
-- The proxy forces two rules (both observed, 2026-11-20): the gRPC route in
-  `infra/deploy/portus.yaml` keeps its explicit `max_request_body_bytes` (unset means 10 MiB
-  over a stream's whole life), and neither side has more than 64 unacknowledged events in
-  flight (Portus closes a connection holding about 145 small DATA frames). New messages go
-  through the send window, never around it.
-- `cargo run -p taisce-runtime-proto --features client --example fake_runtime` drives a scratch
-  daemon; never a real server. With `--script crates/runtime-proto/examples/demo-work-script.json
-  --pair` it plays Slices 2–5 and then answers what comes down (orders, settings, pairing, mail)
-  as a runtime does, so the app can be driven end to end without Workbox.
-- Slices 2–5 (ADR 0008): durable Up events (turn, attention, result, pairing) are written
-  before they are acknowledged; Down events (orders, settings, pairing offers, nudges) are
-  re-sent until acknowledged. Anything carrying the person's authority is a device-signed
-  `Order` or `Settings` (SIGNING in the `.proto`, `taisce_runtime_proto::signing`, vectors in
-  `proto/taisce/runtime/v1/testdata/`; regenerate with `make_vectors.py`, never by hand).
-  Agent tool calls use `rpc Call`, not the stream.
-- The phone signs only what it verified: approval sheets, answer buttons (in the app and on a
-  notification) and allowed verbs come from the Mac-signed request, never from the server's item
-  or the push payload. Releasing Hold all needs Face ID; holding is one tap.
-- Live end to end: `apple/App/TaisceUITests/FabricWorkboxLiveUITests` drives the app against a
-  real Workbox (its Debug Preview, `WORKBOX_FABRIC=1`) and a scratch SERVER daemon
-  (`TEST_RUNNER_TAISCE_UI_URL`, `…_SIGNIN_RELAY`, `…_FABRIC_PAIR_CODE`, `…_FABRIC_SESSION`); the
-  pairing fingerprint must be confirmed at the Mac while it runs.
-- On the box (deployed 2026-11-21): enrol a runtime by hash only (`taisce fabric runtime add
-  --name <n> --hash <sha256 of trt_…>`), so the secret never crosses SSM. `revoke` is a soft
-  delete (`revoked_at`) that cascades the runtime's sessions, turns, orders and pairings.
-
 ## Start here
 - **[[Roadmap]]** in Taisce (under the `[[Taisce]]` tree, renamed from Grimoire on 2026-10-14) is the outstanding list — read it first in any
   new session; the daily doc carries narrative, the roadmap carries the work.
-- Test with `cargo test -p taisce -p taisce-store -p taisce-runtime-proto` (the shell crate's build.rs needs the sidecar
+- Test with `cargo test -p taisce -p taisce-store` (the shell crate's build.rs needs the sidecar
   binary; a bare workspace `cargo test` fails in a fresh worktree). In a fresh worktree the daemon
   also needs `ui/dist/` to exist (rust-embed): `mkdir -p ui/dist && touch ui/dist/index.html` or
   copy the main checkout's `ui/dist` before `cargo test`. Then `cd ui && npx vitest run`.
@@ -116,7 +81,8 @@ account may be flipped to the work account by other sessions — push with
   Architecture, Review Gate, Gardeners, Agent Guide, Using the App, Development, Roadmap
   (History holds the removed features: Federation, Hot Docs, Doc freshness). `PROJECT.md` is the founding
   design record and its status section says what has since been built and cut.
-- **Decisions**: `docs/adr/` (0001 storage; 0002 federation and 0003 hot docs, both superseded).
+- **Decisions**: `docs/adr/` (0001 storage; 0002 federation, 0003 hot docs and 0007/0008 Agent
+  Fabric, all superseded).
 - **Backlog**: GitHub issues; milestones M1–M9 are complete.
 
 ## Build / test / ship

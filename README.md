@@ -40,7 +40,7 @@ minisign-verified against the key in `crates/shell/tauri.conf.json`.
 | `crates/daemon` | The `taisce` binary: MCP, JSON API, OAuth + passkeys, APNs push, change feed, gardeners, backups |
 | `crates/shell` | Tauri app — a window and tray around the daemon, which it bundles as a sidecar |
 | `ui/` | React + Tiptap frontend, embedded into the daemon binary |
-| `docs/adr/` | Decisions: 0001 storage; 0002 federation and 0003 hot docs (both superseded) |
+| `docs/adr/` | Decisions: 0001 storage; 0002 federation, 0003 hot docs and 0007/0008 Agent Fabric (all superseded) |
 | `PROJECT.md` | The founding design record |
 
 ## Build

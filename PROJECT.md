@@ -14,7 +14,10 @@
 > this file describes phase 2 (§6, §7), read it as history. The repo is `Nodstuff/grimoire`
 > (renamed from `knowledge-system`). The product, binary and crates were renamed Grimoire →
 > **Taisce** on 2026-10-02 (`taisce`, `taisce-store`; `TAISCE_*` env, `Taisce-*` headers);
-> below, "Grimoire" is the same system under its old name.
+> below, "Grimoire" is the same system under its old name. Agent Fabric (ADRs 0007/0008:
+> Claude sessions on a Mac reported to the server over gRPC and driven from the phone) was
+> built in 2026-11 and cut on 2026-12-18, when remote control of sessions moved to Rex
+> (ADRs superseded; store migration v20 dropped its tables).
 
 # PROJECT.md — Personal Knowledge System That Maintains Itself
 
